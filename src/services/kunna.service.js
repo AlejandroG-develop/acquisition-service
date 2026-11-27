@@ -177,13 +177,11 @@ async function acquireSample() {
     // TODO 2: Procesar los datos recibidos.
     const measurements = processMeasurements(data);
 
-    // TODO 3: Construir el vector de siete features.
     const features = buildFeatures(
         measurements,
         timeRange.predictionDate
     );
 
-    // TODO 4: Devolver la muestra completa.
     return {
         source: 'KUNNA',
         deviceId: process.env.KUNNA_ALIAS,
