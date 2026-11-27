@@ -1,0 +1,71 @@
+{
+  "info": {
+    "name": "Acquisition-service (corregida)",
+    "description": "acquisition-service, puerto 3001. La variable de colección {{url_acq}} apunta a http://localhost:3001 (la colección de prediction usa {{url}} = http://localhost:3002).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "url_acq", "value": "http://localhost:3001", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{url_acq}}/health",
+          "host": ["{{url_acq}}"],
+          "path": ["health"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('service = acquisition-service', () => pm.expect(pm.response.json().service).to.eql('acquisition-service'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "samples",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{url_acq}}/samples",
+          "host": ["{{url_acq}}"],
+          "path": ["samples"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "const r = pm.response.json();",
+              "pm.test('7 features', () => { pm.expect(r.features).to.have.lengthOf(7); pm.expect(r.featureCount).to.eql(7); });",
+              "// Guardar para usarlo luego en POST /predictions",
+              "pm.collectionVariables.set('dataId', r.dataId);",
+              "pm.collectionVariables.set('features', JSON.stringify(r.features));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
