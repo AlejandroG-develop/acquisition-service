@@ -1,147 +1,203 @@
-// Servicio de adquisición: pide datos a la API de KUNNA y construye
-// el vector de 7 features en el orden acordado en el contrato:
-// [consumo_t, consumo_t-1, consumo_t-2, hora, dia_semana, mes, dia_mes]
-
 const KUNNA_URL = process.env.KUNNA_URL;
-const KUNNA_TOKEN = process.env.KUNNA_TOKEN;
-const DEVICE_ID = process.env.KUNNA_DEVICE_ID || '6339566';
-const MAGNITUDE = process.env.KUNNA_MAGNITUDE || 'electricityfacility';
-const TIMEOUT_MS = Number(process.env.KUNNA_TIMEOUT_MS || 10000);
-// Ventana hacia atrás que se consulta (por defecto 3 días)
-const LOOKBACK_HOURS = Number(process.env.KUNNA_LOOKBACK_HOURS || 72);
-const TIMEZONE = 'Europe/Madrid';
+const TOKEN = process.env.TOKEN;
 
-function crearError(mensaje, code) {
-    const error = new Error(mensaje);
-    error.code = code;
-    return error;
-}
+// Identificador del contador
+const ALIAS = process.env.KUNNA_ALIAS;
 
-// TODO 1: Obtener los datos desde KUNNA.
-async function fetchKunna() {
+const MAGNITUDE = 'electricityfacility';
+const METRIC = 'kWh';
 
-    if (!KUNNA_URL || !KUNNA_TOKEN) {
-        throw crearError('Faltan KUNNA_URL o KUNNA_TOKEN en el .env', 'CONFIG_ERROR');
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * targetDate: si son más de las 23 predecimos mañana, si no predecimos hoy.
+ *   i.   Buscar target date
+ *   ii.  time_end = target date - 1 (final exclusivo: medianoche del día objetivo)
+ *   iii. time_start = time_end - 3
+ */
+function getTimeRange() {
+
+    const now = new Date();
+
+    // i. Buscar target date (día local, a las 00:00 UTC)
+    const predictionDate = new Date(Date.UTC(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate()
+    ));
+
+    if (now.getHours() >= 23) {
+        predictionDate.setUTCDate(predictionDate.getUTCDate() + 1);
     }
 
-    // Si no se fija un rango en el .env, se piden las últimas LOOKBACK_HOURS horas
-    const end = process.env.TIME_END ? new Date(process.env.TIME_END) : new Date();
-    const start = process.env.TIME_START
-        ? new Date(process.env.TIME_START)
-        : new Date(end.getTime() - LOOKBACK_HOURS * 3600 * 1000);
+    // ii. El último día que se pide es el anterior al objetivo
+    const end = new Date(predictionDate);
 
+    // iii. Tres días hacia atrás
+    const start = new Date(end.getTime() - 3 * DAY_MS);
+
+    return {
+        start,
+        end,
+        predictionDate
+    };
+}
+
+/**
+ * Llama a Kunna con un rango [timeStart, timeEnd]
+ * y devuelve la respuesta JSON.
+ */
+async function fetchKunna(timeStart, timeEnd) {
+
+    const url = KUNNA_URL;
+
+    const headers = {
+        'Content-Type': 'application/json',
+        'x-token-open-api': TOKEN
+    };
+
+    // Mismo body que en la colección de Postman (agregación diaria)
     const body = {
         time_range: {
-            start: start.toISOString(),
-            end: end.toISOString()
+            start: timeStart.toISOString(),
+            end: timeEnd.toISOString()
+        },
+        aggregation: {
+            operations: 'sum',
+            interval_minutes: 1440,
+            group_by: 'device_id'
         },
         filters: [
-            { field: 'magnitude', values: [MAGNITUDE] },
-            { field: 'device_id', values: [DEVICE_ID] }
+            { field: 'device_id', values: [ALIAS] }
         ],
-        options: { limit: 4000 }
+        export_format: 'json'
     };
 
     let response;
+
     try {
-        response = await fetch(KUNNA_URL, {
+        response = await fetch(url, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-token-open-api': KUNNA_TOKEN
-            },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(TIMEOUT_MS)
+            headers: headers,
+            body: JSON.stringify(body)
         });
     } catch (err) {
-        if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-            throw crearError('KUNNA no responde a tiempo', 'UPSTREAM_TIMEOUT');
-        }
-        throw crearError(`No se pudo conectar con KUNNA: ${err.message}`, 'UPSTREAM_ERROR');
+        console.error(err);
+        const error = new Error('KUNNA_UNREACHABLE');
+        error.code = 'UPSTREAM_ERROR';
+        throw error;
     }
 
     if (!response.ok) {
-        throw crearError(`KUNNA respondió HTTP ${response.status}`, 'UPSTREAM_ERROR');
+        const error = new Error(`KUNNA_BAD_STATUS:${response.status}`);
+        error.code = 'UPSTREAM_ERROR';
+        throw error;
     }
 
-    let json;
-    try {
-        json = await response.json();
-    } catch {
-        throw crearError('KUNNA devolvió una respuesta que no es JSON', 'UPSTREAM_ERROR');
-    }
+    const json = await response.json();
 
     const records = json?.data?.records;
+
     if (!Array.isArray(records)) {
-        throw crearError('Respuesta de KUNNA inválida (falta data.records)', 'UPSTREAM_ERROR');
+        const error = new Error('KUNNA_INVALID_RESULT');
+        error.code = 'UPSTREAM_ERROR';
+        throw error;
     }
 
-    return records;
+    return json;
 }
 
-// Partes de fecha en hora local de España (la hora del edificio)
-function partesFecha(fecha) {
-    const partes = Object.fromEntries(
-        new Intl.DateTimeFormat('en-GB', {
-            timeZone: TIMEZONE,
-            hour: 'numeric', hourCycle: 'h23',
-            weekday: 'short', month: 'numeric', day: 'numeric'
-        }).formatToParts(fecha).map(p => [p.type, p.value])
-    );
+/**
+ * Transforma la respuesta de Kunna en una lista de medidas
+ * ordenadas del día más reciente al más antiguo.
+ */
+function processMeasurements(data) {
 
-    // dia_semana: lunes = 0 ... domingo = 6 (como pandas dayofweek)
-    const dias = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    // Extraer los registros de la respuesta.
+    const records = data.data.records;
 
-    return {
-        hora: Number(partes.hour),
-        dia_semana: dias.indexOf(partes.weekday),
-        mes: Number(partes.month),
-        dia_mes: Number(partes.day)
-    };
-}
+    // Transformar los registros (solo el consumo eléctrico).
+    const measurements = records
+        .filter(record => record.magnitude === MAGNITUDE)
+        .map(record => ({
+            timestamp: new Date(record.timestamp),
+            consumption: Number(record.value)
+        }));
 
-async function getFeatures() {
+    // Ordenar cronológicamente, del más reciente al más antiguo.
+    measurements.sort((a, b) => b.timestamp - a.timestamp);
 
-    const records = await fetchKunna();
-
-    // TODO 2: Procesar los datos recibidos.
-    // Nos quedamos con registros válidos y los ordenamos del más reciente al más antiguo
-    const medidas = records
-        .map(r => ({
-            fecha: new Date(r.timestamp ?? r.time ?? r.ts),
-            valor: Number(r.value)
-        }))
-        .filter(m => !Number.isNaN(m.fecha.getTime()) && Number.isFinite(m.valor))
-        .sort((a, b) => b.fecha - a.fecha);
-
-    if (medidas.length < 3) {
-        throw crearError(
-            `KUNNA devolvió ${medidas.length} medidas válidas; se necesitan al menos 3`,
-            'UPSTREAM_ERROR'
+    // Validar que tenemos los tres días necesarios.
+    if (measurements.length < 3) {
+        const error = new Error(
+            `KUNNA devolvió ${measurements.length} medidas; se necesitan 3`
         );
+        error.code = 'UPSTREAM_ERROR';
+        throw error;
     }
 
-    // TODO 3: Construir el vector de siete features.
-    const [t, t1, t2] = medidas;
-    const { hora, dia_semana, mes, dia_mes } = partesFecha(t.fecha);
+    // Devolver las medidas procesadas.
+    return measurements.slice(0, 3);
+}
 
-    const features = [
-        t.valor,     // consumo_t
-        t1.valor,    // consumo_t-1
-        t2.valor,    // consumo_t-2
+/**
+ * Construye el vector en el orden del contrato:
+ * [consumo_t, consumo_t-1, consumo_t-2, hora, dia_semana, mes, dia_mes]
+ */
+function buildFeatures(measurements, predictionDate) {
+
+    const consumo_t = measurements[0].consumption;
+    const consumo_t_1 = measurements[1].consumption;
+    const consumo_t_2 = measurements[2].consumption;
+
+    // Ojo: JavaScript y Python/Pandas no numeran igual
+    const hora = predictionDate.getUTCHours();                 // 0–23 en ambos
+    const dia_semana = (predictionDate.getUTCDay() + 6) % 7;   // JS domingo=0 -> Pandas lunes=0
+    const mes = predictionDate.getUTCMonth() + 1;              // JS 0–11 -> Pandas 1–12
+    const dia_mes = predictionDate.getUTCDate();               // 1–31 en ambos
+
+    return [
+        consumo_t,
+        consumo_t_1,
+        consumo_t_2,
         hora,
         dia_semana,
         mes,
         dia_mes
     ];
+}
 
-    // TODO 4: Devolver el vector.
+async function acquireSample() {
+
+    const timeRange = getTimeRange();
+
+    // TODO 1: Obtener los datos desde KUNNA.
+    const data = await fetchKunna(timeRange.start, timeRange.end);
+
+    // TODO 2: Procesar los datos recibidos.
+    const measurements = processMeasurements(data);
+
+    // TODO 3: Construir el vector de siete features.
+    const features = buildFeatures(
+        measurements,
+        timeRange.predictionDate
+    );
+
+    // TODO 4: Devolver la muestra completa.
     return {
-        features,
-        measuredAt: t.fecha
+        source: 'KUNNA',
+        deviceId: process.env.KUNNA_ALIAS,
+        magnitude: MAGNITUDE,
+        metric: METRIC,
+        timeStart: timeRange.start,
+        timeEnd: timeRange.end,
+        predictionDate: timeRange.predictionDate,
+        measurements: measurements,
+        features: features,
+        featureCount: features.length
     };
 }
 
 module.exports = {
-    getFeatures
+    acquireSample
 };

@@ -1,26 +1,12 @@
 const Sample = require('../models/sample.model');
 
-// Recibe lo que devuelve kunnaService.getFeatures():
-// { features: [...7 números], measuredAt: Date }
-async function saveSample({ features, measuredAt }) {
+async function saveSample(sampleData) {
 
-    try {
-        // TODO 1: Almacenar la muestra en MongoDB.
-        const sample = await Sample.create({
-            features,
-            featureCount: features.length,
-            source: 'kunna',
-            measuredAt
-        });
+    // 1: Almacenar la muestra en MongoDB.
+    const sample = await Sample.create(sampleData);
 
-        // TODO 2: Devolver el documento almacenado.
-        return sample;
-
-    } catch (err) {
-        const error = new Error(`Error al guardar la muestra: ${err.message}`);
-        error.code = 'DB_ERROR';
-        throw error;
-    }
+    // 2: Devolver el documento almacenado.
+    return sample;
 }
 
 module.exports = {

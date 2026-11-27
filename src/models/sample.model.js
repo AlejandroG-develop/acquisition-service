@@ -1,39 +1,81 @@
 const mongoose = require('mongoose');
 
-// Orden acordado en el contrato:
-// [consumo_t, consumo_t-1, consumo_t-2, hora, dia_semana, mes, dia_mes]
-const FEATURE_COUNT = 7;
+// Esquema de las medidas obtenidas de KUNNA
+const measurementSchema = new mongoose.Schema({
+    timestamp: {
+        type: Date,
+        required: true
+    },
+    consumption: {
+        type: Number,
+        required: true
+    }
+}, {
+    _id: false
+});
 
-const SampleSchema = new mongoose.Schema({
-    // Vector de features (sin normalizar)
+// Esquema de la muestra preparada para la predicción
+const sampleSchema = new mongoose.Schema({
+    // Información sobre el origen de los datos
+    source: {
+        type: String,
+        default: 'KUNNA',
+        required: true
+    },
+    deviceId: {
+        type: String,
+        required: true
+    },
+    magnitude: {
+        type: String,
+        required: true
+    },
+    metric: {
+        type: String,
+        required: true
+    },
+    // Intervalo temporal solicitado a KUNNA
+    timeStart: {
+        type: Date,
+        required: true
+    },
+    timeEnd: {
+        type: Date,
+        required: true
+    },
+    // Fecha para la que se quiere realizar la predicción
+    predictionDate: {
+        type: Date,
+        required: true
+    },
+    // Medidas utilizadas para generar las features
+    measurements: {
+        type: [measurementSchema],
+        required: true,
+        validate: {
+            validator: values => values.length === 3,
+            message: 'Expected three measurements'
+        }
+    },
+    // Vector de características sin normalizar
     features: {
         type: [Number],
         required: true,
         validate: {
-            validator: v => Array.isArray(v) && v.length === FEATURE_COUNT,
-            message: `features debe tener ${FEATURE_COUNT} valores`
+            validator: values =>
+                values.length === 7 &&
+                values.every(Number.isFinite),
+            message: 'Expected seven finite numeric features'
         }
     },
     featureCount: {
         type: Number,
         required: true,
-        default: FEATURE_COUNT
-    },
-    // Trazabilidad: de dónde salen los datos
-    source: {
-        type: String,
-        default: 'kunna'
-    },
-    // Instante de la última medida usada (consumo_t)
-    measuredAt: {
-        type: Date
+        enum: [7]
     }
 }, {
-    // createdAt / updatedAt automáticos
     timestamps: true,
-    // El contrato habla de la colección prepared_samples
     collection: 'prepared_samples'
 });
 
-module.exports = mongoose.model('Sample', SampleSchema);
-module.exports.FEATURE_COUNT = FEATURE_COUNT;
+module.exports = mongoose.model('Sample', sampleSchema);

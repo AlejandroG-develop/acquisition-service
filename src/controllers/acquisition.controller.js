@@ -18,11 +18,11 @@ async function createSample(req, res) {
 
     try {
 
-        // Obtener las features (desde KUNNA)
-        const datos = await kunnaService.getFeatures();
+        // Adquirir la muestra completa desde KUNNA
+        const sampleData = await kunnaService.acquireSample();
 
         // Almacenar la muestra en MongoDB
-        const sample = await sampleService.saveSample(datos);
+        const sample = await sampleService.saveSample(sampleData);
 
         // Construir la respuesta según el contrato
         res.status(201).json({
