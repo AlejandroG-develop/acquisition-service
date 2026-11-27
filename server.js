@@ -1,10 +1,17 @@
-require("dotenv").config()
-// Cargar variables del .env (si existe) antes de cargar los servicios
-try {
-    process.loadEnvFile();
-} catch {
-    console.warn('No se encontró .env; se usan las variables del entorno');
-}
+require('dotenv').config();
+
+const fs = require('fs');
+const path = require('path');
+const tls = require('tls');
+
+// El servidor de KUNNA no envía el certificado intermedio de su cadena SSL,
+// así que fetch() de Node falla con UNABLE_TO_VERIFY_LEAF_SIGNATURE.
+// Se añade ese certificado intermedio a los de confianza por defecto.
+const KUNNA_CA = path.join(__dirname, 'certs', 'kunna-intermediate.pem');
+tls.setDefaultCACertificates([
+    ...tls.getCACertificates('default'),
+    fs.readFileSync(KUNNA_CA, 'utf8')
+]);
 
 const mongoose = require('mongoose');
 const app = require('./src/app');
