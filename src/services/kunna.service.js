@@ -171,10 +171,8 @@ async function acquireSample() {
 
     const timeRange = getTimeRange();
 
-    // TODO 1: Obtener los datos desde KUNNA.
     const data = await fetchKunna(timeRange.start, timeRange.end);
 
-    // TODO 2: Procesar los datos recibidos.
     const measurements = processMeasurements(data);
 
     const features = buildFeatures(
